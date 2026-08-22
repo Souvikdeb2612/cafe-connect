@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import MonthFilter from "@/components/MonthFilter";
@@ -43,6 +45,7 @@ interface SaleRow {
 
 const SalesIntelligence = () => {
   const { selectedOutletId } = useOutlet();
+  const { orgId, organization } = useOrg();
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), "yyyy-MM"));
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [saleItems, setSaleItems] = useState<SaleItemRow[]>([]);
@@ -52,9 +55,9 @@ const SalesIntelligence = () => {
   const isAll = selectedOutletId === "all";
 
   useEffect(() => {
-    if (!selectedOutletId) return;
+    if (!orgId || !selectedOutletId) return;
     fetchData();
-  }, [selectedOutletId, selectedMonth]);
+  }, [orgId, selectedOutletId, selectedMonth]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -75,7 +78,7 @@ const SalesIntelligence = () => {
     }
 
     // Fetch sales for current month
-    let salesQ = supabase.from("sales").select("id, date, total_revenue, outlet_id").gte("date", monthStart).lte("date", monthEnd);
+    let salesQ = supabase.from("sales").select("id, date, total_revenue, outlet_id").eq("org_id", orgId).gte("date", monthStart).lte("date", monthEnd);
     if (!isAll && selectedOutletId) salesQ = salesQ.eq("outlet_id", selectedOutletId);
     const { data: salesData } = await salesQ;
     setSales(salesData || []);
@@ -87,8 +90,9 @@ const SalesIntelligence = () => {
         supabase
           .from("sale_items")
           .select("item_name, quantity, price, sale_id")
+          .eq("org_id", orgId)
           .in("sale_id", saleIds),
-        supabase.from("menu_items").select("name"),
+        supabase.from("menu_items").select("name").eq("org_id", orgId),
       ]);
       const validMenuItemNames = new Set((menuItemsData || []).map((item) => item.name));
       setSaleItems((itemsData || []).filter((item) => validMenuItemNames.has(item.item_name)));
@@ -101,7 +105,7 @@ const SalesIntelligence = () => {
       const prev = subMonths(monthDate, 1);
       const prevStart = format(startOfMonth(prev), "yyyy-MM-dd");
       const prevEnd = format(endOfMonth(prev), "yyyy-MM-dd");
-      let prevQ = supabase.from("sales").select("total_revenue").gte("date", prevStart).lte("date", prevEnd);
+      let prevQ = supabase.from("sales").select("total_revenue").eq("org_id", orgId).gte("date", prevStart).lte("date", prevEnd);
       if (!isAll && selectedOutletId) prevQ = prevQ.eq("outlet_id", selectedOutletId);
       const { data: prevData } = await prevQ;
       setPrevMonthTotal((prevData || []).reduce((s, r) => s + Number(r.total_revenue), 0));
@@ -189,9 +193,9 @@ const SalesIntelligence = () => {
               </p>
             </div>
             <div className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-              <span>₹{prevMonthTotal.toLocaleString()}</span>
+              <span>{formatMoney(prevMonthTotal, organization?.currency)}</span>
               <ArrowRight className="h-4 w-4" />
-              <span className="font-medium text-foreground">₹{currentTotal.toLocaleString()}</span>
+              <span className="font-medium text-foreground">{formatMoney(currentTotal, organization?.currency)}</span>
             </div>
           </CardContent>
         </Card>
@@ -226,7 +230,7 @@ const SalesIntelligence = () => {
                       <TableCell className="pl-6 text-muted-foreground">{i + 1}</TableCell>
                       <TableCell className="font-medium">{item.name}</TableCell>
                       <TableCell className="text-right">{item.qty}</TableCell>
-                      <TableCell className="text-right pr-6 font-medium">₹{item.revenue.toLocaleString()}</TableCell>
+                      <TableCell className="text-right pr-6 font-medium">{formatMoney(item.revenue, organization?.currency)}</TableCell>
                     </TableRow>
                   ))
                 )}
@@ -246,7 +250,7 @@ const SalesIntelligence = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="hsl(40 20% 91%)" />
                 <XAxis dataKey="name" stroke="hsl(48 4% 50%)" fontSize={12} />
                 <YAxis stroke="hsl(48 4% 50%)" fontSize={12} />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [`₹${v.toLocaleString()}`, "Revenue"]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [formatMoney(v, organization?.currency), "Revenue"]} />
                 <Bar dataKey="revenue" fill="hsl(18 55% 52%)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
@@ -266,7 +270,7 @@ const SalesIntelligence = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="hsl(40 20% 91%)" />
                 <XAxis type="number" stroke="hsl(48 4% 50%)" fontSize={12} />
                 <YAxis type="category" dataKey="name" stroke="hsl(48 4% 50%)" fontSize={11} width={120} />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [`₹${v.toLocaleString()}`, "Revenue"]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [formatMoney(v, organization?.currency), "Revenue"]} />
                 <Bar dataKey="revenue" fill="hsl(18 55% 62%)" radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
@@ -294,10 +298,10 @@ const SalesIntelligence = () => {
                         backgroundColor: `hsla(18, 55%, 52%, ${opacity})`,
                         color: intensity > 0.5 ? "hsl(43 33% 97%)" : "hsl(60 4% 9%)",
                       }}
-                      title={`${format(new Date(d.date), "dd MMM")}: ₹${d.revenue.toLocaleString()}`}
+                      title={`${format(new Date(d.date), "dd MMM")}: ${formatMoney(d.revenue, organization?.currency)}`}
                     >
                       <span className="font-medium">{format(new Date(d.date), "dd")}</span>
-                      <span className="text-[10px] opacity-80">₹{d.revenue >= 1000 ? `${(d.revenue / 1000).toFixed(1)}k` : d.revenue}</span>
+                      <span className="text-[10px] opacity-80">{currencySymbol(organization?.currency)}{d.revenue >= 1000 ? `${(d.revenue / 1000).toFixed(1)}k` : d.revenue}</span>
                     </div>
                   );
                 })}

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,9 @@ import { Coffee } from "lucide-react";
 
 const Login = () => {
   const { user, loading: authLoading } = useAuth();
+  const [searchParams] = useSearchParams();
+  // Set when the user arrived from an invite link and had to sign in first.
+  const inviteToken = searchParams.get("invite");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
@@ -19,7 +22,7 @@ const Login = () => {
   const { toast } = useToast();
 
   if (authLoading) return null;
-  if (user) return <Navigate to="/" replace />;
+  if (user) return <Navigate to={inviteToken ? `/invite/${inviteToken}` : "/"} replace />;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,7 +34,9 @@ const Login = () => {
         password,
         options: {
           data: { full_name: fullName },
-          emailRedirectTo: window.location.origin,
+          emailRedirectTo: inviteToken
+            ? `${window.location.origin}/invite/${inviteToken}`
+            : window.location.origin,
         },
       });
       if (error) {

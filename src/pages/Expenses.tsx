@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -64,7 +66,8 @@ interface Category {
 
 const Expenses = () => {
   const { selectedOutletId } = useOutlet();
-  const { user, isAdmin, roles } = useAuth();
+  const { user } = useAuth();
+  const { orgId, canWrite, organization } = useOrg();
   const { toast } = useToast();
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -74,20 +77,26 @@ const Expenses = () => {
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), "yyyy-MM"));
   const [form, setForm] = useState({ category_id: "", amount: "", date: format(new Date(), "yyyy-MM-dd"), notes: "" });
 
-  const canEdit = isAdmin || roles.includes("outlet_manager");
+  // Roles are per business, so this follows the selected organization.
+  const canEdit = canWrite;
   const showOutletColumn = selectedOutletId === "all";
   const showActions = canEdit && selectedOutletId !== "all";
 
   useEffect(() => {
-    fetchCategories();
-  }, []);
+    if (orgId) fetchCategories();
+  }, [orgId]);
 
   useEffect(() => {
-    if (selectedOutletId) fetchExpenses();
-  }, [selectedOutletId, selectedMonth]);
+    if (orgId && selectedOutletId) fetchExpenses();
+  }, [orgId, selectedOutletId, selectedMonth]);
 
   const fetchCategories = async () => {
-    const { data } = await supabase.from("categories").select("id, name").eq("type", "expense").order("name");
+    const { data } = await supabase
+      .from("categories")
+      .select("id, name")
+      .eq("org_id", orgId)
+      .eq("type", "expense")
+      .order("name");
     setCategories(data || []);
   };
 
@@ -95,6 +104,7 @@ const Expenses = () => {
     let query = supabase
       .from("expenses")
       .select("*, categories(name), outlets(name)")
+      .eq("org_id", orgId)
       .order("date", { ascending: false });
 
     if (selectedOutletId && selectedOutletId !== "all") {
@@ -118,8 +128,15 @@ const Expenses = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // "All Outlets" is a reporting view, not a place an expense can be recorded.
+    if (!selectedOutletId || selectedOutletId === "all") {
+      toast({ title: "Pick an outlet", description: "Choose a single outlet before recording an expense.", variant: "destructive" });
+      return;
+    }
+
     const payload = {
-      outlet_id: selectedOutletId!,
+      org_id: orgId,
+      outlet_id: selectedOutletId,
       category_id: form.category_id || null,
       amount: Number(form.amount),
       date: form.date,
@@ -187,7 +204,7 @@ const Expenses = () => {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Amount (₹)</Label>
+                  <Label>Amount ({currencySymbol(organization?.currency)})</Label>
                   <Input type="number" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required />
                 </div>
                 <div className="space-y-2">
@@ -227,7 +244,7 @@ const Expenses = () => {
                     <TableCell>{format(new Date(e.date), "dd MMM yyyy")}</TableCell>
                     {showOutletColumn && <TableCell>{e.outlets?.name || "—"}</TableCell>}
                     <TableCell>{e.categories?.name || "—"}</TableCell>
-                    <TableCell className="text-right font-medium">₹{Number(e.amount).toLocaleString()}</TableCell>
+                    <TableCell className="text-right font-medium">{formatMoney(e.amount, organization?.currency)}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{e.notes || "—"}</TableCell>
                     {showActions && (
                       <TableCell>

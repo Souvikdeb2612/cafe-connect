@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +39,7 @@ interface Outlet {
 const Sales = () => {
   const { selectedOutletId } = useOutlet();
   const { user } = useAuth();
+  const { orgId, organization } = useOrg();
   const { toast } = useToast();
   const [sales, setSales] = useState<Sale[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
@@ -50,19 +53,32 @@ const Sales = () => {
   const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
 
   const fetchMenuItems = useCallback(async () => {
-    const { data } = await supabase.from("menu_items").select("*").eq("is_active", true).order("name");
+    if (!orgId) return;
+    const { data } = await supabase
+      .from("menu_items")
+      .select("*")
+      .eq("org_id", orgId)
+      .eq("is_active", true)
+      .order("name");
     setMenuItems(data || []);
-  }, []);
+  }, [orgId]);
 
   const fetchOutlets = useCallback(async () => {
-    const { data } = await supabase.from("outlets").select("id, name, is_active").order("name");
+    if (!orgId) return;
+    const { data } = await supabase
+      .from("outlets")
+      .select("id, name, is_active")
+      .eq("org_id", orgId)
+      .order("name");
     setOutlets(data || []);
-  }, []);
+  }, [orgId]);
 
   const fetchSales = useCallback(async () => {
+    if (!orgId) return;
     let query = supabase
       .from("sales")
       .select("*, sale_items(*), outlets(name)")
+      .eq("org_id", orgId)
       .order("date", { ascending: false });
 
     if (selectedOutletId && selectedOutletId !== "all") {
@@ -83,7 +99,7 @@ const Sales = () => {
     }
 
     setSales(buildSaleRows(data as Sale[] | null, selectedOutletId));
-  }, [selectedOutletId, selectedMonth, toast]);
+  }, [orgId, selectedOutletId, selectedMonth, toast]);
 
   useEffect(() => {
     fetchMenuItems();
@@ -159,7 +175,7 @@ const Sales = () => {
       // Update existing sale, including the outlet in case the sale was recorded against the wrong location.
       const { error } = await supabase
         .from("sales")
-        .update(buildSaleUpdatePayload(saleOutletId, date, totalRevenue, notes))
+        .update(buildSaleUpdatePayload(saleOutletId, date, totalRevenue, notes, orgId))
         .eq("id", editingSaleId);
 
       if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); return; }
@@ -169,23 +185,28 @@ const Sales = () => {
       if (deleteItemsError) { toast({ title: "Error", description: deleteItemsError.message, variant: "destructive" }); return; }
 
       const { error: insertItemsError } = await supabase.from("sale_items").insert(
-        validItems.map((it) => ({ sale_id: editingSaleId, item_name: it.item_name, quantity: it.quantity, price: it.price }))
+        validItems.map((it) => ({ org_id: orgId, sale_id: editingSaleId, item_name: it.item_name, quantity: it.quantity, price: it.price }))
       );
       if (insertItemsError) { toast({ title: "Error", description: insertItemsError.message, variant: "destructive" }); return; }
     } else {
       // Create new sale
       const { data: sale, error } = await supabase
         .from("sales")
-        .insert(buildSaleInsertPayload(saleOutletId, date, totalRevenue, notes, user?.id))
+        .insert(buildSaleInsertPayload(saleOutletId, date, totalRevenue, notes, user?.id, orgId))
         .select()
         .single();
 
       if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); return; }
 
       const { error: insertItemsError } = await supabase.from("sale_items").insert(
-        validItems.map((it) => ({ sale_id: sale.id, item_name: it.item_name, quantity: it.quantity, price: it.price }))
+        validItems.map((it) => ({ org_id: orgId, sale_id: sale.id, item_name: it.item_name, quantity: it.quantity, price: it.price }))
       );
-      if (insertItemsError) { toast({ title: "Error", description: insertItemsError.message, variant: "destructive" }); return; }
+      // Otherwise the sale keeps a total but loses its breakdown, invisibly.
+      if (insertItemsError) {
+        await supabase.from("sales").delete().eq("id", sale.id);
+        toast({ title: "Error", description: insertItemsError.message, variant: "destructive" });
+        return;
+      }
     }
 
     setDialogOpen(false);
@@ -278,7 +299,7 @@ const Sales = () => {
                   )}
                 </div>
               ))}
-              <div className="text-right font-semibold">Total: ₹{totalRevenue.toLocaleString()}</div>
+              <div className="text-right font-semibold">Total: {formatMoney(totalRevenue, organization?.currency)}</div>
             </div>
 
             <div className="space-y-2">
@@ -324,7 +345,7 @@ const Sales = () => {
                     <TableCell className="text-sm text-muted-foreground">
                       {(s.sale_items || []).map((it) => `${it.item_name} ×${it.quantity}`).join(", ") || "—"}
                     </TableCell>
-                    <TableCell className="text-right font-medium">₹{Number(s.total_revenue).toLocaleString()}</TableCell>
+                    <TableCell className="text-right font-medium">{formatMoney(s.total_revenue, organization?.currency)}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{s.notes || "—"}</TableCell>
                     {canManageSales && (
                       <TableCell>

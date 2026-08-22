@@ -1,22 +1,24 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
+import { useOrg, OrgRole } from "@/contexts/OrgContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Copy, UserPlus, Trash2, ShieldAlert } from "lucide-react";
 
-interface UserWithRole {
-  id: string;
-  email: string;
+interface Member {
+  user_id: string;
+  role: OrgRole;
   full_name: string;
-  roles: string[];
+  email: string;
   outlet_ids: string[];
 }
 
@@ -25,84 +27,232 @@ interface Outlet {
   name: string;
 }
 
+interface Invite {
+  id: string;
+  email: string;
+  role: string;
+  token: string;
+  outlet_ids: string[];
+  accepted_at: string | null;
+  expires_at: string;
+}
+
+const ASSIGNABLE_ROLES: { value: OrgRole; label: string; hint: string }[] = [
+  { value: "owner", label: "Owner", hint: "Full control, including billing and deleting the business" },
+  { value: "admin", label: "Admin", hint: "Manage outlets, menu, members and capital" },
+  { value: "outlet_manager", label: "Outlet Manager", hint: "Record sales, expenses and groceries" },
+  { value: "staff", label: "Staff", hint: "Record sales at assigned outlets" },
+];
+
 const UserManagement = () => {
   const { toast } = useToast();
-  const [users, setUsers] = useState<UserWithRole[]>([]);
+  const { user } = useAuth();
+  const { orgId, organization, isAdmin, role: myRole, refresh: refreshOrgs } = useOrg();
+
+  const [members, setMembers] = useState<Member[]>([]);
   const [outlets, setOutlets] = useState<Outlet[]>([]);
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [loading, setLoading] = useState(true);
+
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [selectedUser, setSelectedUser] = useState<UserWithRole | null>(null);
-  const [newRole, setNewRole] = useState("");
+  const [selected, setSelected] = useState<Member | null>(null);
+  const [newRole, setNewRole] = useState<OrgRole>("staff");
   const [selectedOutlets, setSelectedOutlets] = useState<string[]>([]);
 
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<OrgRole>("staff");
+  const [inviteOutlets, setInviteOutlets] = useState<string[]>([]);
+  const [inviting, setInviting] = useState(false);
+
+  const fetchAll = useCallback(async () => {
+    if (!orgId) return;
+    setLoading(true);
+
+    const [{ data: memberRows }, { data: outletRows }, { data: assignments }, { data: inviteRows }] =
+      await Promise.all([
+        supabase.from("org_members").select("user_id, role").eq("org_id", orgId),
+        supabase.from("outlets").select("id, name").eq("org_id", orgId).order("name"),
+        supabase.from("user_outlets").select("user_id, outlet_id").eq("org_id", orgId),
+        supabase
+          .from("org_invites")
+          .select("id, email, role, token, outlet_ids, accepted_at, expires_at")
+          .eq("org_id", orgId)
+          .is("accepted_at", null)
+          .order("created_at", { ascending: false }),
+      ]);
+
+    // org_members references auth.users rather than profiles, so PostgREST
+    // cannot embed the profile -- fetch the names in a second round trip.
+    const ids = (memberRows || []).map((m) => m.user_id);
+    const { data: profiles } = ids.length
+      ? await supabase.from("profiles").select("id, full_name, email").in("id", ids)
+      : { data: [] as any[] };
+
+    setMembers(
+      (memberRows || []).map((m) => {
+        const profile = (profiles || []).find((p: any) => p.id === m.user_id);
+        return {
+          user_id: m.user_id,
+          role: m.role as OrgRole,
+          full_name: profile?.full_name || "",
+          email: profile?.email || "",
+          outlet_ids: (assignments || [])
+            .filter((a) => a.user_id === m.user_id)
+            .map((a) => a.outlet_id),
+        };
+      })
+    );
+    setOutlets(outletRows || []);
+    setInvites(inviteRows || []);
+    setLoading(false);
+  }, [orgId]);
+
   useEffect(() => {
-    fetchUsers();
-    fetchOutlets();
-  }, []);
+    fetchAll();
+  }, [fetchAll]);
 
-  const fetchOutlets = async () => {
-    const { data } = await supabase.from("outlets").select("id, name").eq("is_active", true).order("name");
-    setOutlets(data || []);
-  };
-
-  const fetchUsers = async () => {
-    const { data: profiles } = await supabase.from("profiles").select("id, full_name, email");
-    if (!profiles) return;
-
-    const { data: roles } = await supabase.from("user_roles").select("user_id, role");
-    const { data: userOutlets } = await supabase.from("user_outlets").select("user_id, outlet_id");
-
-    const enriched = profiles.map((p) => ({
-      id: p.id,
-      email: p.email || "",
-      full_name: p.full_name || "",
-      roles: (roles || []).filter((r) => r.user_id === p.id).map((r) => r.role),
-      outlet_ids: (userOutlets || []).filter((uo) => uo.user_id === p.id).map((uo) => uo.outlet_id),
-    }));
-    setUsers(enriched);
-  };
-
-  const handleManage = (u: UserWithRole) => {
-    setSelectedUser(u);
-    setNewRole(u.roles[0] || "staff");
-    setSelectedOutlets(u.outlet_ids);
+  const handleManage = (m: Member) => {
+    setSelected(m);
+    setNewRole(m.role);
+    setSelectedOutlets(m.outlet_ids);
     setDialogOpen(true);
   };
 
   const handleSave = async () => {
-    if (!selectedUser) return;
+    if (!selected || !orgId) return;
 
-    const { error: roleDeleteErr } = await supabase.from("user_roles").delete().eq("user_id", selectedUser.id);
-    if (roleDeleteErr) { toast({ title: "Error updating role", description: roleDeleteErr.message, variant: "destructive" }); return; }
+    const { error: roleError } = await supabase
+      .from("org_members")
+      .update({ role: newRole })
+      .eq("org_id", orgId)
+      .eq("user_id", selected.user_id);
 
-    if (newRole) {
-      const { error: roleInsertErr } = await supabase.from("user_roles").insert({ user_id: selectedUser.id, role: newRole });
-      if (roleInsertErr) { toast({ title: "Error assigning role", description: roleInsertErr.message, variant: "destructive" }); return; }
+    if (roleError) {
+      // Most likely the last-owner guard in the database.
+      toast({ title: "Could not change role", description: roleError.message, variant: "destructive" });
+      return;
     }
 
-    const { error: outletDeleteErr } = await supabase.from("user_outlets").delete().eq("user_id", selectedUser.id);
-    if (outletDeleteErr) { toast({ title: "Error updating outlets", description: outletDeleteErr.message, variant: "destructive" }); return; }
-
-    if (selectedOutlets.length > 0) {
-      const { error: outletInsertErr } = await supabase.from("user_outlets").insert(
-        selectedOutlets.map((oid) => ({ user_id: selectedUser.id, outlet_id: oid }))
+    // Replace the outlet assignment set. Admins and owners ignore it anyway --
+    // they can reach every outlet in the business.
+    await supabase.from("user_outlets").delete().eq("org_id", orgId).eq("user_id", selected.user_id);
+    if (selectedOutlets.length > 0 && newRole !== "owner" && newRole !== "admin") {
+      const { error } = await supabase.from("user_outlets").insert(
+        selectedOutlets.map((oid) => ({ org_id: orgId, user_id: selected.user_id, outlet_id: oid }))
       );
-      if (outletInsertErr) { toast({ title: "Error assigning outlets", description: outletInsertErr.message, variant: "destructive" }); return; }
+      if (error) {
+        toast({ title: "Could not save outlets", description: error.message, variant: "destructive" });
+        return;
+      }
     }
 
     setDialogOpen(false);
-    fetchUsers();
-    toast({ title: "User updated" });
+    toast({ title: "Member updated" });
+    fetchAll();
+    // Own role may have changed, which changes what this session may do.
+    if (selected.user_id === user?.id) refreshOrgs();
   };
 
-  const toggleOutlet = (outletId: string) => {
-    setSelectedOutlets((prev) =>
-      prev.includes(outletId) ? prev.filter((id) => id !== outletId) : [...prev, outletId]
-    );
+  const handleRemove = async (m: Member) => {
+    if (!orgId) return;
+    if (!window.confirm(`Remove ${m.full_name || m.email} from ${organization?.name}?`)) return;
+
+    await supabase.from("user_outlets").delete().eq("org_id", orgId).eq("user_id", m.user_id);
+    const { error } = await supabase
+      .from("org_members")
+      .delete()
+      .eq("org_id", orgId)
+      .eq("user_id", m.user_id);
+
+    if (error) {
+      toast({ title: "Could not remove member", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Member removed" });
+    fetchAll();
   };
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgId) return;
+    setInviting(true);
+
+    const { data, error } = await supabase
+      .from("org_invites")
+      .insert({
+        org_id: orgId,
+        email: inviteEmail.trim().toLowerCase(),
+        role: inviteRole,
+        outlet_ids: inviteOutlets,
+        invited_by: user?.id,
+      })
+      .select("token")
+      .single();
+
+    setInviting(false);
+    if (error) {
+      toast({ title: "Could not create invite", description: error.message, variant: "destructive" });
+      return;
+    }
+
+    await copyInviteLink(data.token);
+    setInviteEmail("");
+    setInviteOutlets([]);
+    fetchAll();
+  };
+
+  const copyInviteLink = async (token: string) => {
+    const link = `${window.location.origin}/invite/${token}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast({ title: "Invite link copied", description: "Send it to the person you invited." });
+    } catch {
+      // Clipboard is unavailable over plain http and in some browsers; showing
+      // the link beats silently doing nothing.
+      toast({ title: "Invite link", description: link });
+    }
+  };
+
+  const handleRevoke = async (invite: Invite) => {
+    const { error } = await supabase.from("org_invites").delete().eq("id", invite.id);
+    if (error) {
+      toast({ title: "Could not revoke", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Invite revoked" });
+    fetchAll();
+  };
+
+  const toggle = (list: string[], setList: (v: string[]) => void, id: string) =>
+    setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
+  // Only an owner may hand over ownership.
+  const roleOptions = ASSIGNABLE_ROLES.filter((r) => r.value !== "owner" || myRole === "owner");
+
+  if (!isAdmin) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
+          <ShieldAlert className="h-8 w-8 text-muted-foreground" />
+          <div>
+            <p className="font-medium">Admins only</p>
+            <p className="text-sm text-muted-foreground">
+              Ask an owner or admin of {organization?.name} to manage members.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-serif font-semibold tracking-tight">User Management</h1>
+      <div>
+        <h1 className="text-2xl font-bold">Team</h1>
+        <p className="text-sm text-muted-foreground">
+          People with access to {organization?.name}. Members of other businesses are never visible here.
+        </p>
+      </div>
 
       <Card>
         <CardContent className="p-0">
@@ -113,31 +263,47 @@ const UserManagement = () => {
                 <TableHead>Email</TableHead>
                 <TableHead>Role</TableHead>
                 <TableHead>Outlets</TableHead>
-                <TableHead className="w-24" />
+                <TableHead className="w-32" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {users.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-8">No users found</TableCell></TableRow>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">Loading…</TableCell>
+                </TableRow>
+              ) : members.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">No members yet</TableCell>
+                </TableRow>
               ) : (
-                users.map((u) => (
-                  <TableRow key={u.id}>
-                    <TableCell className="font-medium">{u.full_name || "—"}</TableCell>
-                    <TableCell>{u.email}</TableCell>
+                members.map((m) => (
+                  <TableRow key={m.user_id}>
+                    <TableCell className="font-medium">
+                      {m.full_name || "—"}
+                      {m.user_id === user?.id && (
+                        <span className="ml-2 text-xs text-muted-foreground">(you)</span>
+                      )}
+                    </TableCell>
+                    <TableCell>{m.email}</TableCell>
                     <TableCell>
-                      {u.roles.map((r) => (
-                        <Badge key={r} variant={r === "admin" ? "default" : "secondary"} className="mr-1">
-                          {r}
-                        </Badge>
-                      ))}
+                      <Badge variant={m.role === "owner" || m.role === "admin" ? "default" : "secondary"}>
+                        {m.role.replace("_", " ")}
+                      </Badge>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {u.roles.includes("admin")
+                      {m.role === "owner" || m.role === "admin"
                         ? "All"
-                        : outlets.filter((o) => u.outlet_ids.includes(o.id)).map((o) => o.name).join(", ") || "None"}
+                        : m.outlet_ids.length === 0
+                          ? "All (none assigned)"
+                          : outlets.filter((o) => m.outlet_ids.includes(o.id)).map((o) => o.name).join(", ")}
                     </TableCell>
-                    <TableCell>
-                      <Button variant="outline" size="sm" onClick={() => handleManage(u)}>Manage</Button>
+                    <TableCell className="space-x-1">
+                      <Button variant="outline" size="sm" onClick={() => handleManage(m)}>Manage</Button>
+                      {m.user_id !== user?.id && (
+                        <Button variant="ghost" size="icon" onClick={() => handleRemove(m)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
@@ -147,42 +313,149 @@ const UserManagement = () => {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Invite someone</CardTitle>
+          <CardDescription>
+            The invite can only be redeemed by the email address you enter here.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleInvite} className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="inviteEmail">Email</Label>
+                <Input
+                  id="inviteEmail"
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="manager@example.com"
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Role</Label>
+                <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as OrgRole)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {ASSIGNABLE_ROLES.filter((r) => r.value !== "owner").map((r) => (
+                      <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {inviteRole !== "admin" && outlets.length > 0 && (
+              <div className="space-y-2">
+                <Label>Outlets</Label>
+                <div className="flex flex-wrap gap-3">
+                  {outlets.map((o) => (
+                    <label key={o.id} className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={inviteOutlets.includes(o.id)}
+                        onCheckedChange={() => toggle(inviteOutlets, setInviteOutlets, o.id)}
+                      />
+                      {o.name}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Leave empty to grant access to every outlet.
+                </p>
+              </div>
+            )}
+
+            <Button type="submit" disabled={inviting}>
+              <UserPlus className="mr-2 h-4 w-4" />
+              {inviting ? "Creating…" : "Create invite & copy link"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      {invites.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Pending invites</CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Expires</TableHead>
+                  <TableHead className="w-32" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {invites.map((i) => (
+                  <TableRow key={i.id}>
+                    <TableCell>{i.email}</TableCell>
+                    <TableCell><Badge variant="secondary">{i.role.replace("_", " ")}</Badge></TableCell>
+                    <TableCell className="text-sm text-muted-foreground">
+                      {new Date(i.expires_at).toLocaleDateString()}
+                    </TableCell>
+                    <TableCell className="space-x-1">
+                      <Button variant="ghost" size="icon" onClick={() => copyInviteLink(i.token)}>
+                        <Copy className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" onClick={() => handleRevoke(i)}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Manage {selectedUser?.full_name || selectedUser?.email}</DialogTitle>
+            <DialogTitle>Manage {selected?.full_name || selected?.email}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
               <Label>Role</Label>
-              <Select value={newRole} onValueChange={setNewRole}>
+              <Select value={newRole} onValueChange={(v) => setNewRole(v as OrgRole)}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="admin">Admin</SelectItem>
-                  <SelectItem value="outlet_manager">Outlet Manager</SelectItem>
-                  <SelectItem value="staff">Staff</SelectItem>
+                  {roleOptions.map((r) => (
+                    <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground">
+                {ASSIGNABLE_ROLES.find((r) => r.value === newRole)?.hint}
+              </p>
             </div>
 
-            {newRole !== "admin" && (
+            {newRole !== "owner" && newRole !== "admin" && (
               <div className="space-y-2">
-                <Label>Assigned Outlets</Label>
-                <div className="space-y-2 max-h-48 overflow-auto">
+                <Label>Assigned outlets</Label>
+                <div className="max-h-48 space-y-2 overflow-auto">
                   {outlets.map((o) => (
-                    <div key={o.id} className="flex items-center gap-2">
+                    <label key={o.id} className="flex items-center gap-2 text-sm">
                       <Checkbox
                         checked={selectedOutlets.includes(o.id)}
-                        onCheckedChange={() => toggleOutlet(o.id)}
+                        onCheckedChange={() => toggle(selectedOutlets, setSelectedOutlets, o.id)}
                       />
-                      <span className="text-sm">{o.name}</span>
-                    </div>
+                      {o.name}
+                    </label>
                   ))}
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  With none assigned, this member can see every outlet in the business.
+                </p>
               </div>
             )}
 
-            <Button onClick={handleSave} className="w-full">Save Changes</Button>
+            <Button onClick={handleSave} className="w-full">Save changes</Button>
           </div>
         </DialogContent>
       </Dialog>

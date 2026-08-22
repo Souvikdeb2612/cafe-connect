@@ -1,6 +1,8 @@
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useOrg } from "@/contexts/OrgContext";
 import OutletSelector from "./OutletSelector";
+import OrgSwitcher from "./OrgSwitcher";
 import {
   LayoutDashboard,
   DollarSign,
@@ -37,7 +39,10 @@ const adminItems = [
 ];
 
 const AppSidebar = () => {
-  const { isAdmin, signOut, user } = useAuth();
+  const { signOut, user } = useAuth();
+  // Admin rights are per business, so they come from the org context rather
+  // than from the session.
+  const { isAdmin, organization } = useOrg();
   const [open, setOpen] = useState(false);
   const location = useLocation();
 
@@ -58,7 +63,8 @@ const AppSidebar = () => {
         <span className="text-lg font-serif font-semibold text-foreground">Cafe Manager</span>
       </div>
 
-      <div className="px-2 py-4">
+      <div className="space-y-2 px-2 py-4">
+        <OrgSwitcher />
         <OutletSelector />
       </div>
 
@@ -98,7 +104,12 @@ const AppSidebar = () => {
       </nav>
 
       <div className="border-t border-border p-3">
-        <div className="mb-2 truncate px-3 text-xs text-muted-foreground">{user?.email}</div>
+        <div className="mb-2 space-y-0.5 px-3">
+          <div className="truncate text-xs text-muted-foreground">{user?.email}</div>
+          {organization && (
+            <div className="truncate text-xs text-muted-foreground/60">{organization.name}</div>
+          )}
+        </div>
         <button
           onClick={signOut}
           className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"

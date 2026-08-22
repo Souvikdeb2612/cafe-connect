@@ -30,7 +30,18 @@ export const resolveSaleOutletId = (formOutletId: string, selectedOutletId: stri
   return "";
 };
 
-export const buildSaleUpdatePayload = (outletId: string, date: string, totalRevenue: number, notes: string) => ({
+// org_id travels in the payload rather than being appended at the call site so
+// that the tenant column is covered by the same unit tests as the rest of the
+// payload. A trigger also stamps it server-side; sending it keeps the intent
+// explicit and is required for an owner who belongs to more than one business.
+export const buildSaleUpdatePayload = (
+  outletId: string,
+  date: string,
+  totalRevenue: number,
+  notes: string,
+  orgId?: string | null
+) => ({
+  org_id: orgId,
   outlet_id: outletId,
   date,
   total_revenue: totalRevenue,
@@ -42,8 +53,9 @@ export const buildSaleInsertPayload = (
   date: string,
   totalRevenue: number,
   notes: string,
-  userId?: string
+  userId?: string,
+  orgId?: string | null
 ) => ({
-  ...buildSaleUpdatePayload(outletId, date, totalRevenue, notes),
+  ...buildSaleUpdatePayload(outletId, date, totalRevenue, notes, orgId),
   created_by: userId,
 });

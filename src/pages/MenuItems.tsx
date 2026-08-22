@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
+import { useOrg } from "@/contexts/OrgContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -27,6 +29,7 @@ interface Category {
 
 const MenuItems = () => {
   const { toast } = useToast();
+  const { orgId, organization } = useOrg();
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [itemDialogOpen, setItemDialogOpen] = useState(false);
@@ -39,24 +42,33 @@ const MenuItems = () => {
   const [catForm, setCatForm] = useState({ name: "", type: "expense" });
 
   useEffect(() => {
+    if (!orgId) return;
     fetchMenuItems();
     fetchCategories();
-  }, []);
+  }, [orgId]);
 
   const fetchMenuItems = async () => {
-    const { data } = await supabase.from("menu_items").select("*").order("name");
+    const { data } = await supabase
+      .from("menu_items")
+      .select("*")
+      .eq("org_id", orgId)
+      .order("name");
     setMenuItems(data || []);
   };
 
   const fetchCategories = async () => {
-    const { data } = await supabase.from("categories").select("*").order("name");
+    const { data } = await supabase
+      .from("categories")
+      .select("*")
+      .eq("org_id", orgId)
+      .order("name");
     setCategories(data || []);
   };
 
   // Menu items CRUD
   const handleItemSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const payload = { name: itemForm.name, price: Number(itemForm.price) };
+    const payload = { name: itemForm.name, price: Number(itemForm.price), org_id: orgId };
 
     if (editingItem) {
       const { error } = await supabase.from("menu_items").update(payload).eq("id", editingItem.id);
@@ -100,7 +112,7 @@ const MenuItems = () => {
   // Categories CRUD
   const handleCatSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const payload = { name: catForm.name, type: catForm.type };
+    const payload = { name: catForm.name, type: catForm.type, org_id: orgId };
 
     if (editingCat) {
       const { error } = await supabase.from("categories").update(payload).eq("id", editingCat.id);
@@ -158,7 +170,7 @@ const MenuItems = () => {
                     <Input value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} placeholder="e.g. Samosa, Fried Rice" required />
                   </div>
                   <div className="space-y-2">
-                    <Label>Default Price (₹)</Label>
+                    <Label>Default Price ({currencySymbol(organization?.currency)})</Label>
                     <Input type="number" step="0.01" value={itemForm.price} onChange={(e) => setItemForm({ ...itemForm, price: e.target.value })} required />
                   </div>
                   <Button type="submit" className="w-full">{editingItem ? "Update" : "Add"} Item</Button>
@@ -173,7 +185,7 @@ const MenuItems = () => {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
-                    <TableHead className="text-right">Price (₹)</TableHead>
+                    <TableHead className="text-right">Price ({currencySymbol(organization?.currency)})</TableHead>
                     <TableHead>Active</TableHead>
                     <TableHead className="w-20" />
                   </TableRow>
@@ -185,7 +197,7 @@ const MenuItems = () => {
                     menuItems.map((item) => (
                       <TableRow key={item.id}>
                         <TableCell className="font-medium">{item.name}</TableCell>
-                        <TableCell className="text-right">₹{Number(item.price).toLocaleString()}</TableCell>
+                        <TableCell className="text-right">{formatMoney(item.price, organization?.currency)}</TableCell>
                         <TableCell>
                           <Switch checked={item.is_active} onCheckedChange={() => handleToggleItem(item)} />
                         </TableCell>

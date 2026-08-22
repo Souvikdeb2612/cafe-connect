@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { useOrg } from "@/contexts/OrgContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,14 +23,19 @@ interface Outlet {
 const Outlets = () => {
   const { toast } = useToast();
   const [outlets, setOutlets] = useState<Outlet[]>([]);
+  const { orgId } = useOrg();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Outlet | null>(null);
   const [form, setForm] = useState({ name: "", address: "", phone: "", is_active: true });
 
-  useEffect(() => { fetchOutlets(); }, []);
+  useEffect(() => { if (orgId) fetchOutlets(); }, [orgId]);
 
   const fetchOutlets = async () => {
-    const { data } = await supabase.from("outlets").select("*").order("name");
+    const { data } = await supabase
+      .from("outlets")
+      .select("*")
+      .eq("org_id", orgId)
+      .order("name");
     setOutlets(data || []);
   };
 
@@ -39,7 +45,9 @@ const Outlets = () => {
       const { error } = await supabase.from("outlets").update(form).eq("id", editing.id);
       if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); return; }
     } else {
-      const { error } = await supabase.from("outlets").insert(form);
+      // org_id is also stamped server-side by a trigger; sending it keeps the
+      // intent visible and is required for a multi-business owner.
+      const { error } = await supabase.from("outlets").insert({ ...form, org_id: orgId });
       if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); return; }
     }
     setDialogOpen(false);
