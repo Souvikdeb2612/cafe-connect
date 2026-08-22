@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,8 @@ import { toast } from "sonner";
 
 const Dashboard = () => {
   const { selectedOutletId } = useOutlet();
+  // Scope and currency both follow the selected business.
+  const { orgId, organization } = useOrg();
   const [selectedMonth, setSelectedMonth] = useState(new Date());
   const [kpiLoading, setKpiLoading] = useState(false);
   const [monthSales, setMonthSales] = useState(0);
