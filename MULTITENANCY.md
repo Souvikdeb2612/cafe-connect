@@ -76,9 +76,13 @@ anything sensitive that leaked through it.
 
 ## The Telegram bot
 
-`cafe-connect-telegram-bot/` is a second client, and it does not play by the
-same rules as the browser: it connects with the **service role key**, which
-bypasses row level security completely.
+Not part of the deploy path — users work in the dashboard directly. Recorded
+here because the code is in the repo and the constraints bite the moment anyone
+points a service-role client at this data again.
+
+`cafe-connect-telegram-bot/` does not play by the same rules as the browser: it
+connects with the **service role key**, which bypasses row level security
+completely.
 
 Two consequences:
 
@@ -91,9 +95,15 @@ Two consequences:
 2. **It cannot supply `org_id` from a session,** because `auth.uid()` is NULL
    under the service role. `20260820120400_derive_org_from_parent.sql` derives
    `org_id` from the row's outlet, or its parent sale, before falling back to
-   the caller's membership. Without that migration every bot insert fails with
-   "no organization for user" the moment `org_id` becomes NOT NULL — the bot
-   goes silently dead.
+   the caller's membership. That migration is applied regardless of the bot:
+   without it, any service-role insert fails with "no organization for user"
+   once `org_id` is NOT NULL.
+
+If the bot process is still running when the migrations land, its **writes keep
+working** on the strength of that derivation. Only its reads degrade, and only
+once a second business exists — `/funds` would sum across tenants, since
+nothing scopes a service-role query for it. Set `CAFE_ORG_ID` if you bring it
+back.
 
 Deriving from the parent does not widen browser access: the RLS with-check still
 validates the derived `org_id` against the caller's memberships, so a member of
@@ -105,40 +115,55 @@ a test for exactly that.
 Order matters. The frontend queries `org_id`, `org_members` and
 `my_organizations()`; deploying it before the migrations breaks every page.
 
+Everything below runs in the SQL editor of the project the app points at:
+<https://supabase.com/dashboard/project/rfzcqgrjtjsckbzgaowi/sql/new>
+
+Use the ready-made bundle in `supabase/deploy/` rather than the raw migrations.
+
 1. **Back up.** Supabase dashboard → Database → Backups. The migrations rewrite
    every business table and drop existing policies.
-2. **Record the current policies**, so you can compare afterwards:
-   ```sql
-   select schemaname, tablename, policyname, cmd, qual, with_check
-   from pg_policies where schemaname = 'public';
-   ```
-3. **Apply the five `20260820*` migrations in filename order** (SQL editor, or
-   `supabase db push` once the project is linked). They are idempotent and
-   safe to re-run. `20260820120100` aborts rather than leaving any row with a
-   null `org_id`; if it does, attribute those rows and re-run.
-4. **Verify the backfill:**
-   ```sql
-   select name, slug from public.organizations;                    -- 'Cafe Manager' / legacy-cafe
-   select role, count(*) from public.org_members group by role;    -- one owner
-   select count(*) from public.sales where org_id is null;         -- 0
-   ```
-5. **Set `CAFE_ORG_ID` on the bot host** and restart it, using the legacy org
-   id from step 4. Do this in the same window as the migrations: between the
-   migrations landing and the bot restarting, its writes fail.
-6. **Set the frontend env vars** in Vercel — `VITE_SUPABASE_URL` and
+2. **Run `supabase/deploy/00_preflight_snapshot.sql`** and keep the output. It
+   captures the existing policies — which live only in the database, having been
+   created through the dashboard — plus row counts and financial totals to
+   compare against afterwards.
+3. **Run `supabase/deploy/01_apply_all.sql`.** All five migrations wrapped in a
+   single transaction, so either the whole tenant boundary lands or none of it
+   does. Applying them separately leaves a window where `org_id` exists but the
+   policies protecting it do not, and in that window every tenant can read
+   every other tenant. Idempotent; safe to re-run.
+4. **Run `supabase/deploy/02_verify.sql`.** Ten checks, each stating its
+   expected answer: one organization, one owner, zero null `org_id` anywhere,
+   financial totals unchanged from step 2, no `anon` grants left, RLS on
+   everywhere, policy and index coverage, and the functions and triggers the
+   frontend calls. If one disagrees, restore the backup rather than deploying
+   on top of it.
+5. **Set the frontend env vars** in Vercel — `VITE_SUPABASE_URL` and
    `VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY`. These used to be hardcoded in
    `src/integrations/supabase/client.ts`; it now throws when they are missing
    rather than silently falling back to a baked-in project. **The build fails
    without them.**
-7. **Deploy the frontend.**
-8. **Smoke test as the existing owner:** sales, expenses and outlets all still
-   present; Team screen lists the existing members; post a SALE in the Telegram
-   group and confirm it lands.
+6. **Deploy the frontend**, then merge.
+7. **Smoke test as the existing owner:** sales, expenses and outlets all still
+   present; dashboard totals match step 2; Team screen lists the existing
+   members. Then create a second business from the org switcher and confirm it
+   opens empty.
 
-### Rollback
+#### Why not `supabase db push`
 
-Restore the backup from step 1. The migrations only add columns and replace
-policies, but the dropped policies are not recorded anywhere, which is what the
+`supabase/migrations/` also holds `20260401_create_capital_additions.sql` and
+`20260703_merge_groceries_into_expenses.sql`, both already applied to production
+by hand. With no CLI migration-history table on the project, `db push` replays
+them: the first fails on `relation "capital_additions" already exists`, and the
+second would re-run the groceries merge and duplicate expense rows. You would
+need `supabase migration repair --status applied` on those two first. The SQL
+editor avoids the whole question.
+
+## Rollback
+
+Restore the backup from step 1. Because `01_apply_all.sql` is a single
+transaction, a failure part-way through rolls itself back and leaves the
+database untouched — the backup is for problems found *after* a successful
+apply. The dropped policies are not recorded anywhere, which is what the
 snapshot in step 2 is for. `public.user_roles` is left intact and unread, so
 role data survives a rollback.
 
