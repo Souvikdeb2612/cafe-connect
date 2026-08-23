@@ -57,7 +57,7 @@ $RUN -f "$TESTS/01_seed_legacy.sql"
 # 00_baseline.sql already reflects every migration that had been applied to
 # production before this date, capital_additions included. Only the tenancy
 # migrations get replayed; re-running the earlier ones would collide.
-MIGRATIONS=("$REPO"/supabase/migrations/${MIGRATION_GLOB:-20260820*}.sql)
+MIGRATIONS=("$REPO"/supabase/migrations/${MIGRATION_GLOB:-2026082*}.sql)
 
 echo "== applying migrations"
 for f in "${MIGRATIONS[@]}"; do

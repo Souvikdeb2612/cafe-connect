@@ -15,7 +15,6 @@ export interface Organization {
 }
 
 interface OrgContextType {
-  organizations: Organization[];
   organization: Organization | null;
   orgId: string | null;
   role: OrgRole | null;
@@ -24,53 +23,45 @@ interface OrgContextType {
   /** owner, admin or outlet_manager: may record expenses and groceries. */
   canWrite: boolean;
   loading: boolean;
-  selectOrganization: (id: string) => void;
   refresh: () => Promise<void>;
 }
 
-const STORAGE_KEY = "cafe.selectedOrgId";
-
 const OrgContext = createContext<OrgContextType | undefined>(undefined);
 
+/**
+ * The one business this account belongs to.
+ *
+ * Each organization has its own owner and staff, and none of them knows the
+ * others exist -- so there is no switcher, no selection, and nothing to
+ * remember between sessions. A user belongs to exactly one organization, which
+ * the database enforces with a unique index on org_members(user_id); the two
+ * provisioning RPCs refuse a second membership with a message rather than
+ * letting one appear that the app could not reach.
+ */
 export const OrgProvider = ({ children }: { children: ReactNode }) => {
   const { user, loading: authLoading } = useAuth();
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [orgId, setOrgId] = useState<string | null>(null);
+  const [organization, setOrganization] = useState<Organization | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     if (!user) {
-      setOrganizations([]);
-      setOrgId(null);
+      setOrganization(null);
       setLoading(false);
       return;
     }
 
-    // my_organizations() is a SECURITY DEFINER function rather than a plain
-    // select: the app needs the membership list before an organization is
-    // selected, and member counts across every org at once.
-    const { data, error } = await supabase.rpc("my_organizations");
+    // A SECURITY DEFINER function rather than a plain select: the app needs the
+    // membership and its member count before it knows which org it is in.
+    const { data, error } = await supabase.rpc("my_organization");
     if (error) {
-      console.error("failed to load organizations", error);
-      setOrganizations([]);
+      console.error("failed to load organization", error);
+      setOrganization(null);
       setLoading(false);
       return;
     }
 
-    const orgs = (data || []) as Organization[];
-    setOrganizations(orgs);
-
-    // Keep the stored choice only while it is still a real membership --
-    // otherwise a removed member would keep querying an org they have lost.
-    const stored = localStorage.getItem(STORAGE_KEY);
-    const valid = stored && orgs.some((o) => o.id === stored) ? stored : orgs[0]?.id ?? null;
-    setOrgId(valid);
-    if (valid) {
-      localStorage.setItem(STORAGE_KEY, valid);
-    } else {
-      localStorage.removeItem(STORAGE_KEY);
-    }
-
+    const rows = (data || []) as Organization[];
+    setOrganization(rows[0] ?? null);
     setLoading(false);
   }, [user]);
 
@@ -80,25 +71,17 @@ export const OrgProvider = ({ children }: { children: ReactNode }) => {
     refresh();
   }, [authLoading, refresh]);
 
-  const selectOrganization = useCallback((id: string) => {
-    setOrgId(id);
-    localStorage.setItem(STORAGE_KEY, id);
-  }, []);
-
-  const organization = organizations.find((o) => o.id === orgId) ?? null;
   const role = organization?.role ?? null;
 
   return (
     <OrgContext.Provider
       value={{
-        organizations,
         organization,
-        orgId,
+        orgId: organization?.id ?? null,
         role,
         isAdmin: role === "owner" || role === "admin",
         canWrite: role === "owner" || role === "admin" || role === "outlet_manager",
         loading: loading || authLoading,
-        selectOrganization,
         refresh,
       }}
     >

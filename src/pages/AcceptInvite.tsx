@@ -16,7 +16,7 @@ const AcceptInvite = () => {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
-  const { refresh, selectOrganization } = useOrg();
+  const { refresh } = useOrg();
   const [error, setError] = useState<string | null>(null);
   const attempted = useRef(false);
 
@@ -25,17 +25,15 @@ const AcceptInvite = () => {
     attempted.current = true;
 
     (async () => {
-      const { data, error } = await supabase.rpc("accept_invite", { _token: token });
+      const { error } = await supabase.rpc("accept_invite", { _token: token });
       if (error) {
         setError(error.message);
         return;
       }
       await refresh();
-      const joined = Array.isArray(data) ? data[0] : data;
-      if (joined?.id) selectOrganization(joined.id);
       navigate("/", { replace: true });
     })();
-  }, [authLoading, user, token, refresh, selectOrganization, navigate]);
+  }, [authLoading, user, token, refresh, navigate]);
 
   if (authLoading) return null;
 

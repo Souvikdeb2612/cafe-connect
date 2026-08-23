@@ -412,6 +412,96 @@ select public._check('no cross-tenant row was created via outlet derivation',
   (select count(*) from public.sales where notes = 'cross via outlet') = 0);
 
 -- ===========================================================================
+-- 10. One organization per user.
+--
+-- Each business has its own owner and staff, and none knows the others exist,
+-- so the app has no switcher. A second membership would therefore be
+-- unreachable -- and worse, whichever row came back first would decide which
+-- business the user saw. Both provisioning paths must refuse it outright.
+-- ===========================================================================
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"22222222-2222-2222-2222-222222222222","email":"rival@bistro.test"}';
+  select public._check_raises('owner cannot create a second organization',
+    'select public.create_organization(''Second Bistro'', ''Uptown'')');
+commit;
+
+select public._check('no second organization was created',
+  (select count(*) from public.organizations where name = 'Second Bistro') = 0);
+select public._check('rival owner still has exactly one membership',
+  (select count(*) from public.org_members
+    where user_id = '22222222-2222-2222-2222-222222222222') = 1);
+
+-- An invite to a user who already belongs elsewhere must be refused, not
+-- silently move them: they may be the last admin of the business they are in.
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"50b2bd1b-cbc6-4406-9e6a-df2600cd569b","email":"owner@cafe.test"}';
+  insert into public.org_invites (org_id, email, role, token)
+  values (:'a_org', 'rival@bistro.test', 'staff', 'poach-token');
+commit;
+
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"22222222-2222-2222-2222-222222222222","email":"rival@bistro.test"}';
+  select public._check_raises('invite refused for a user who already has a business',
+    'select public.accept_invite(''poach-token'')');
+commit;
+
+select public._check('poached invite did not move the user',
+  (select o.name from public.org_members m
+     join public.organizations o on o.id = m.org_id
+    where m.user_id = '22222222-2222-2222-2222-222222222222') = 'Rival Bistro');
+select public._check('poached invite left the user with one membership',
+  (select count(*) from public.org_members
+    where user_id = '22222222-2222-2222-2222-222222222222') = 1);
+
+-- The unique index is the backstop if either guard is ever bypassed.
+begin;
+  set local role postgres;
+  select public._check_raises('unique index blocks a direct second membership',
+    format('insert into public.org_members (org_id, user_id, role) values (%L, %L, ''staff'')',
+      (select id from public.organizations where slug = 'legacy-cafe'),
+      '22222222-2222-2222-2222-222222222222'));
+commit;
+
+-- An invite to the org a user is ALREADY in is a role change, and must work.
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"50b2bd1b-cbc6-4406-9e6a-df2600cd569b","email":"owner@cafe.test"}';
+  insert into public.org_invites (org_id, email, role, token)
+  values (:'a_org', 'newhire@cafe.test', 'admin', 'promote-token');
+commit;
+
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"33333333-3333-3333-3333-333333333333","email":"newhire@cafe.test"}';
+  do $do$ begin perform public.accept_invite('promote-token'); end $do$;
+commit;
+
+select public._check('re-invite within the same org changes the role',
+  (select role from public.org_members
+    where user_id = '33333333-3333-3333-3333-333333333333') = 'admin');
+
+-- my_organization() returns the caller's single business, and nothing for an
+-- account with none.
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"22222222-2222-2222-2222-222222222222","email":"rival@bistro.test"}';
+  select public._check('my_organization returns exactly one row',
+    (select count(*) from public.my_organization()) = 1);
+  select public._check('my_organization returns the caller''s own business',
+    (select name from public.my_organization()) = 'Rival Bistro');
+commit;
+
+begin;
+  set local role authenticated;
+  set local request.jwt.claims = '{"sub":"44444444-4444-4444-4444-444444444444","email":"stranger@nowhere.test"}';
+  select public._check('my_organization is empty for an account with no business',
+    (select count(*) from public.my_organization()) = 0);
+commit;
+
+-- ===========================================================================
 -- Report
 -- ===========================================================================
 \o

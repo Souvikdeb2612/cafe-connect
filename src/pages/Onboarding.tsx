@@ -23,7 +23,7 @@ const Onboarding = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { signOut } = useAuth();
-  const { organizations, selectOrganization, refresh, loading: orgLoading } = useOrg();
+  const { orgId, refresh } = useOrg();
 
   const [name, setName] = useState("");
   const [outletName, setOutletName] = useState("");
@@ -54,8 +54,6 @@ const Onboarding = () => {
     }
 
     await refresh();
-    const created = Array.isArray(data) ? data[0] : data;
-    if (created?.id) selectOrganization(created.id);
     toast({ title: "Business created", description: `${name} is ready.` });
     navigate("/", { replace: true });
   };
@@ -73,7 +71,6 @@ const Onboarding = () => {
 
     await refresh();
     const joined = Array.isArray(data) ? data[0] : data;
-    if (joined?.id) selectOrganization(joined.id);
     toast({ title: "Joined", description: `You now have access to ${joined?.name ?? "the business"}.` });
     navigate("/", { replace: true });
   };
@@ -89,12 +86,13 @@ const Onboarding = () => {
             <div>
               <h1 className="text-xl font-bold">Set up your business</h1>
               <p className="text-sm text-muted-foreground">
-                Each business keeps its own outlets, menu, sales and expenses.
+                Your business keeps its own outlets, menu, sales and expenses. No
+                other business can see them.
               </p>
             </div>
           </div>
 
-          {organizations.length > 0 && !orgLoading ? (
+          {orgId ? (
             <Button variant="ghost" asChild>
               <Link to="/">
                 <ArrowLeft className="mr-2 h-4 w-4" />
@@ -117,7 +115,8 @@ const Onboarding = () => {
               </div>
               <CardTitle>Create a business</CardTitle>
               <CardDescription>
-                You become the owner and can invite your managers and staff afterwards.
+                You become the owner and can invite your managers and staff
+                afterwards. One account belongs to one business.
               </CardDescription>
             </CardHeader>
             <CardContent>
