@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { useOutlet } from "@/contexts/OutletContext";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Store } from "lucide-react";
@@ -11,21 +11,42 @@ interface Outlet {
 }
 
 const OutletSelector = () => {
-  const { user } = useAuth();
+  const { orgId } = useOrg();
   const { selectedOutletId, setSelectedOutletId } = useOutlet();
   const [outlets, setOutlets] = useState<Outlet[]>([]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!orgId) {
+      setOutlets([]);
+      return;
+    }
+
+    let cancelled = false;
     const fetchOutlets = async () => {
-      const { data } = await supabase.from("outlets").select("id, name").eq("is_active", true).order("name");
-      if (data && data.length > 0) {
-        setOutlets(data);
-        if (!selectedOutletId) setSelectedOutletId("all");
+      // RLS already restricts this to the caller's organizations; the explicit
+      // filter keeps a multi-business owner from seeing both businesses'
+      // outlets in one list.
+      const { data } = await supabase
+        .from("outlets")
+        .select("id, name")
+        .eq("org_id", orgId)
+        .eq("is_active", true)
+        .order("name");
+
+      if (cancelled) return;
+      setOutlets(data || []);
+
+      // Only default the selection when there isn't a valid one for this org.
+      if (!selectedOutletId || (selectedOutletId !== "all" && !(data || []).some((o) => o.id === selectedOutletId))) {
+        setSelectedOutletId("all");
       }
     };
+
     fetchOutlets();
-  }, [user]);
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
 
   if (outlets.length === 0) return null;
 

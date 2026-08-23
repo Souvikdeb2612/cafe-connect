@@ -10,7 +10,8 @@
  * ---------------------------------
  * TELEGRAM_BOT_TOKEN   — bot token from @BotFather
  * SUPABASE_URL         — e.g. https://your-project.supabase.co
- * SUPABASE_ANON_KEY    — anon key from Cafe Connect project
+ * SUPABASE_SERVICE_ROLE_KEY — service role key from Cafe Connect project
+ * CAFE_ORG_ID          — uuid of the organization (business) this bot serves
  *
  * OPTIONAL
  * --------
@@ -34,6 +35,27 @@ if (!TELEGRAM_BOT_TOKEN) {
 }
 
 const BOT_NAME = process.env.BOT_NAME ?? "CafeConnectBot";
+
+// The organization (business) this bot instance belongs to.
+//
+// This is required and has no default on purpose. The bot connects with the
+// service role key, which bypasses row level security -- the database will not
+// scope its queries for it. Without an explicit org id every read would span
+// every tenant in the database and every write would land wherever the trigger
+// guessed. One bot instance serves one business; run a second instance, with a
+// second token and org id, to serve another.
+const ORG_ID = process.env.CAFE_ORG_ID;
+if (!ORG_ID) {
+  console.error(
+    "❌ CAFE_ORG_ID environment variable is required.\n" +
+      "   Find it with: select id, name from organizations;"
+  );
+  process.exit(1);
+}
+if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ORG_ID)) {
+  console.error(`❌ CAFE_ORG_ID is not a valid uuid: ${ORG_ID}`);
+  process.exit(1);
+}
 
 /** @type {Set<string>} */
 const ALLOWED_GROUP_IDS = new Set(
@@ -60,6 +82,7 @@ async function getOutletMap() {
   const { data, error } = await supabase
     .from("outlets")
     .select("id, name")
+    .eq("org_id", ORG_ID)
     .eq("is_active", true);
 
   if (error || !data) {
@@ -81,6 +104,7 @@ async function getMenuItemPriceMap() {
   const { data, error } = await supabase
     .from("menu_items")
     .select("name, price")
+    .eq("org_id", ORG_ID)
     .eq("is_active", true);
 
   if (error || !data) {
@@ -102,6 +126,7 @@ async function getCategoryMap() {
   const { data, error } = await supabase
     .from("categories")
     .select("id, name")
+    .eq("org_id", ORG_ID)
     .eq("type", "expense");
 
   if (error || !data) {
@@ -164,6 +189,7 @@ async function checkDuplicate(type, outletId, date, total, items, categoryId = n
     const { data: sales, error } = await supabase
       .from("sales")
       .select("id, sale_items(item_name, quantity, price)")
+      .eq("org_id", ORG_ID)
       .eq("outlet_id", outletId)
       .eq("date", date)
       .eq("total_revenue", total);
@@ -189,6 +215,7 @@ async function checkDuplicate(type, outletId, date, total, items, categoryId = n
     let query = supabase
       .from("expenses")
       .select("notes, amount")
+      .eq("org_id", ORG_ID)
       .eq("outlet_id", outletId)
       .eq("date", date)
       .eq("amount", total);
@@ -207,9 +234,9 @@ async function checkDuplicate(type, outletId, date, total, items, categoryId = n
 
 async function getTotalFunds() {
   const [salesRes, expensesRes, capitalRes] = await Promise.all([
-    supabase.from("sales").select("total_revenue"),
-    supabase.from("expenses").select("amount"),
-    supabase.from("capital_additions").select("amount"),
+    supabase.from("sales").select("total_revenue").eq("org_id", ORG_ID),
+    supabase.from("expenses").select("amount").eq("org_id", ORG_ID),
+    supabase.from("capital_additions").select("amount").eq("org_id", ORG_ID),
   ]);
 
   const totalSales = (salesRes.data || []).reduce((s, r) => s + Number(r.total_revenue), 0);
@@ -224,7 +251,7 @@ async function getTotalFunds() {
 async function verifyInsertedRows(table, ids) {
   if (ids.length === 0) return { ok: false, error: `No ${table} row IDs returned after insert` };
 
-  const { data, error } = await supabase.from(table).select("id").in("id", ids);
+  const { data, error } = await supabase.from(table).select("id").eq("org_id", ORG_ID).in("id", ids);
   if (error) return { ok: false, error: `${table} verification failed: ${error.message}` };
 
   const foundIds = new Set((data ?? []).map((row) => row.id));
@@ -240,6 +267,7 @@ async function recordSale(outletId, date, items, total) {
   const { data: sale, error: saleErr } = await supabase
     .from("sales")
     .insert({
+      org_id: ORG_ID,
       outlet_id: outletId,
       date,
       total_revenue: total,
@@ -253,6 +281,7 @@ async function recordSale(outletId, date, items, total) {
   }
 
   const saleItemsRows = items.map((it) => ({
+    org_id: ORG_ID,
     sale_id: sale.id,
     item_name: it.itemName,
     quantity: it.quantity,
@@ -265,7 +294,7 @@ async function recordSale(outletId, date, items, total) {
     .select("id");
 
   if (itemsErr || insertedItems?.length !== saleItemsRows.length) {
-    await supabase.from("sales").delete().eq("id", sale.id);
+    await supabase.from("sales").delete().eq("org_id", ORG_ID).eq("id", sale.id);
     return {
       ok: false,
       error: `Sale items insert failed: ${itemsErr?.message ?? `expected ${saleItemsRows.length} rows, received ${insertedItems?.length ?? 0}`}`,
@@ -275,7 +304,7 @@ async function recordSale(outletId, date, items, total) {
   const saleVerification = await verifyInsertedRows("sales", [sale.id]);
   const itemVerification = await verifyInsertedRows("sale_items", insertedItems.map((row) => row.id));
   if (!saleVerification.ok || !itemVerification.ok) {
-    await supabase.from("sales").delete().eq("id", sale.id);
+    await supabase.from("sales").delete().eq("org_id", ORG_ID).eq("id", sale.id);
     return { ok: false, error: saleVerification.error ?? itemVerification.error };
   }
 
@@ -288,6 +317,7 @@ async function recordExpense(outletId, categoryId, date, items, total) {
   const { data, error } = await supabase
     .from("expenses")
     .insert({
+      org_id: ORG_ID,
       outlet_id: outletId,
       category_id: categoryId,
       amount: total,

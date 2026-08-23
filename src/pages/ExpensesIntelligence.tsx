@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import MonthFilter from "@/components/MonthFilter";
@@ -52,6 +54,7 @@ interface ExpenseRow {
 
 const ExpensesIntelligence = () => {
   const { selectedOutletId } = useOutlet();
+  const { orgId, organization } = useOrg();
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), "yyyy-MM"));
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
   const [prevMonthTotal, setPrevMonthTotal] = useState(0);
@@ -61,10 +64,10 @@ const ExpensesIntelligence = () => {
   const isAll = selectedOutletId === "all";
 
   useEffect(() => {
-    if (!selectedOutletId) return;
+    if (!orgId || !selectedOutletId) return;
     fetchData();
     fetchCategoryTrend();
-  }, [selectedOutletId, selectedMonth]);
+  }, [orgId, selectedOutletId, selectedMonth]);
 
   const getMonthRange = () => {
     if (selectedMonth === "all") return { monthStart: "2000-01-01", monthEnd: "2099-12-31", monthDate: new Date() };
@@ -76,9 +79,12 @@ const ExpensesIntelligence = () => {
     };
   };
 
+  // Scope to the selected business first, then to the selected outlet. Folding
+  // the org filter in here means every existing call site inherits it.
   const applyOutletFilter = (q: any) => {
-    if (!isAll && selectedOutletId) return q.eq("outlet_id", selectedOutletId);
-    return q;
+    const scoped = q.eq("org_id", orgId);
+    if (!isAll && selectedOutletId) return scoped.eq("outlet_id", selectedOutletId);
+    return scoped;
   };
 
   const fetchData = async () => {
@@ -227,9 +233,9 @@ const ExpensesIntelligence = () => {
               </p>
             </div>
             <div className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-              <span>₹{prevMonthTotal.toLocaleString()}</span>
+              <span>{formatMoney(prevMonthTotal, organization?.currency)}</span>
               <ArrowRight className="h-4 w-4" />
-              <span className="font-medium text-foreground">₹{currentTotal.toLocaleString()}</span>
+              <span className="font-medium text-foreground">{formatMoney(currentTotal, organization?.currency)}</span>
             </div>
           </CardContent>
         </Card>
@@ -263,7 +269,7 @@ const ExpensesIntelligence = () => {
                     </Pie>
                     <Tooltip
                       contentStyle={tooltipStyle}
-                      formatter={(v: number) => [`₹${v.toLocaleString()}`, "Amount"]}
+                      formatter={(v: number) => [formatMoney(v, organization?.currency), "Amount"]}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -275,7 +281,7 @@ const ExpensesIntelligence = () => {
                         style={{ backgroundColor: COLORS[i % COLORS.length] }}
                       />
                       <span className="text-muted-foreground">{cat.name}</span>
-                      <span className="font-medium">₹{cat.value.toLocaleString()}</span>
+                      <span className="font-medium">{formatMoney(cat.value, organization?.currency)}</span>
                     </div>
                   ))}
                 </div>
@@ -295,7 +301,7 @@ const ExpensesIntelligence = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="hsl(40 20% 91%)" />
                 <XAxis dataKey="name" stroke="hsl(48 4% 50%)" fontSize={12} />
                 <YAxis stroke="hsl(48 4% 50%)" fontSize={12} />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [`₹${v.toLocaleString()}`, "Expenses"]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [formatMoney(v, organization?.currency), "Expenses"]} />
                 <Line type="monotone" dataKey="amount" stroke="hsl(0 50% 45%)" strokeWidth={2} dot={{ fill: "hsl(0 50% 45%)", r: 3 }} />
               </LineChart>
             </ResponsiveContainer>
@@ -332,7 +338,7 @@ const ExpensesIntelligence = () => {
                       <TableCell className="pl-6 text-muted-foreground">{i + 1}</TableCell>
                       <TableCell className="font-medium">{item.name}</TableCell>
                       <TableCell className="text-right">{item.count}</TableCell>
-                      <TableCell className="text-right pr-6 font-medium">₹{item.total.toLocaleString()}</TableCell>
+                      <TableCell className="text-right pr-6 font-medium">{formatMoney(item.total, organization?.currency)}</TableCell>
                     </TableRow>
                   ))
                 )}
@@ -352,7 +358,7 @@ const ExpensesIntelligence = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="hsl(40 20% 91%)" />
                 <XAxis dataKey="name" stroke="hsl(48 4% 50%)" fontSize={12} />
                 <YAxis stroke="hsl(48 4% 50%)" fontSize={12} />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [`₹${v.toLocaleString()}`]} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [formatMoney(v, organization?.currency)]} />
                 {allCategories.map((cat, i) => (
                   <Area
                     key={cat}

@@ -76,7 +76,10 @@ Create a `.env` file in the `cafe-connect-telegram-bot/` directory:
 # Required
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your_anon_key_here
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
+
+# Required — the business (organization) this bot instance serves
+CAFE_ORG_ID=00000000-0000-0000-0000-000000000000
 
 # Optional — comma-separated Telegram group IDs that can use the bot
 # If omitted, the bot responds in any group it is added to
@@ -87,11 +90,28 @@ DEFAULT_EXPENSE_CATEGORY=General
 ```
 
 > **Where to find Supabase credentials?**
-> Look in `cafe-connect/src/integrations/supabase/client.ts`:
-> - `SUPABASE_URL` = the URL constant
-> - `SUPABASE_ANON_KEY` = the publishable key constant
->
-> Or find them in your Supabase project dashboard under Project Settings → API.
+> Supabase project dashboard → Project Settings → API. The bot needs the
+> **service role** key, not the publishable one.
+
+### `CAFE_ORG_ID` — which business the bot writes to
+
+The app is multi-tenant: one database holds every business, and row level
+security keeps them apart. The bot connects with the service role key, which
+**bypasses row level security entirely** — the database will not scope its
+queries for it.
+
+So the org id is required and has no default. Without it the bot would read
+every tenant's sales when reporting funds, and match duplicates against other
+businesses' rows. One bot instance serves one business.
+
+Find the id with:
+
+```sql
+select id, name from public.organizations order by created_at;
+```
+
+To serve a second business, run a second instance with its own bot token and
+its own `CAFE_ORG_ID`.
 
 ### Step 5 — Install Dependencies and Start
 

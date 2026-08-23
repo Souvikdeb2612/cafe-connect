@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSaleRows, buildSaleUpdatePayload, resolveSaleOutletId } from "./salesUtils";
+import { buildSaleInsertPayload, buildSaleRows, buildSaleUpdatePayload, resolveSaleOutletId } from "./salesUtils";
 
 describe("buildSaleRows", () => {
   it("keeps individual outlet sale rows when showing all outlets", () => {
@@ -42,11 +42,23 @@ describe("sale outlet editing helpers", () => {
   });
 
   it("includes outlet_id in sale update payloads", () => {
-    expect(buildSaleUpdatePayload("outlet-2", "2026-05-21", 500, "Moved outlet")).toEqual({
+    expect(buildSaleUpdatePayload("outlet-2", "2026-05-21", 500, "Moved outlet", "org-1")).toEqual({
+      org_id: "org-1",
       outlet_id: "outlet-2",
       date: "2026-05-21",
       total_revenue: 500,
       notes: "Moved outlet",
+    });
+  });
+
+  it("carries the organization into insert payloads", () => {
+    expect(buildSaleInsertPayload("outlet-2", "2026-05-21", 500, "New sale", "user-1", "org-1")).toEqual({
+      org_id: "org-1",
+      outlet_id: "outlet-2",
+      date: "2026-05-21",
+      total_revenue: 500,
+      notes: "New sale",
+      created_by: "user-1",
     });
   });
 });

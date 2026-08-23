@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 .env
 supabase/.temp/
+
+# Supabase CLI scratch
+supabase/.temp/

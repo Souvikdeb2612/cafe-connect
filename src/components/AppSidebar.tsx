@@ -1,5 +1,6 @@
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useOrg } from "@/contexts/OrgContext";
 import OutletSelector from "./OutletSelector";
 import {
   LayoutDashboard,
@@ -37,7 +38,10 @@ const adminItems = [
 ];
 
 const AppSidebar = () => {
-  const { isAdmin, signOut, user } = useAuth();
+  const { signOut, user } = useAuth();
+  // Admin rights are per business, so they come from the org context rather
+  // than from the session.
+  const { isAdmin, organization, role } = useOrg();
   const [open, setOpen] = useState(false);
   const location = useLocation();
 
@@ -57,6 +61,15 @@ const AppSidebar = () => {
         </div>
         <span className="text-lg font-serif font-semibold text-foreground">Cafe Manager</span>
       </div>
+
+      {/* The business name, not a switcher: an account belongs to exactly one
+          organization and knows nothing of any other. */}
+      {organization && (
+        <div className="px-4 pt-4">
+          <div className="truncate text-sm font-medium text-foreground">{organization.name}</div>
+          <div className="text-xs capitalize text-muted-foreground">{role?.replace("_", " ")}</div>
+        </div>
+      )}
 
       <div className="px-2 py-4">
         <OutletSelector />

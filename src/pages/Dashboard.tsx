@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { formatMoney, currencySymbol } from "@/lib/currency";
 import { supabase } from "@/integrations/supabase/client";
 import { useOutlet } from "@/contexts/OutletContext";
+import { useOrg } from "@/contexts/OrgContext";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +26,8 @@ import { toast } from "sonner";
 
 const Dashboard = () => {
   const { selectedOutletId } = useOutlet();
+  // Scope and currency both follow the selected business.
+  const { orgId, organization } = useOrg();
   const [selectedMonth, setSelectedMonth] = useState(new Date());
   const [kpiLoading, setKpiLoading] = useState(false);
   const [monthSales, setMonthSales] = useState(0);
@@ -53,27 +57,30 @@ const Dashboard = () => {
   const isCurrentMonth = format(selectedMonth, "yyyy-MM") === format(new Date(), "yyyy-MM");
 
   useEffect(() => {
+    if (!orgId || !selectedOutletId) return;
     fetchTotalFunds();
-  }, []);
-
-  useEffect(() => {
-    if (!selectedOutletId) return;
     fetchKPIs();
     fetchMonthlySales();
     fetchMonthlyExpenses();
     fetchDailyFunds();
-  }, [selectedOutletId, selectedMonth]);
+  }, [orgId, selectedOutletId, selectedMonth]);
 
-  const applyOutletFilter = (query: any) => {
-    if (!isAll) return query.eq("outlet_id", selectedOutletId);
-    return query;
+  // Every query is scoped to the selected business first, then to the selected
+  // outlet. Capital is held at business level and so is never narrowed by the
+  // outlet filter -- it uses applyOrgScope directly.
+  const applyOrgScope = (query: any) => query.eq("org_id", orgId);
+
+  const applyScope = (query: any) => {
+    const scoped = applyOrgScope(query);
+    if (!isAll) return scoped.eq("outlet_id", selectedOutletId);
+    return scoped;
   };
 
   const fetchTotalFunds = async () => {
     const [sales, expenses, capital] = await Promise.all([
-      supabase.from("sales").select("total_revenue"),
-      supabase.from("expenses").select("amount"),
-      supabase.from("capital_additions").select("amount"),
+      applyScope(supabase.from("sales").select("total_revenue")),
+      applyScope(supabase.from("expenses").select("amount")),
+      applyOrgScope(supabase.from("capital_additions").select("amount")),
     ]);
     const s = (sales.data || []).reduce((sum, r) => sum + Number(r.total_revenue), 0);
     const e = (expenses.data || []).reduce((sum, r) => sum + Number(r.amount), 0);
@@ -89,6 +96,7 @@ const Dashboard = () => {
     }
     setSubmitting(true);
     const { error } = await supabase.from("capital_additions").insert({
+      org_id: orgId,
       amount,
       note: capitalNote || null,
     });
@@ -109,7 +117,7 @@ const Dashboard = () => {
     let salesQ = supabase.from("sales").select("total_revenue").gte("date", monthStart).lte("date", monthEnd);
     let expensesQ = supabase.from("expenses").select("amount").gte("date", monthStart).lte("date", monthEnd);
 
-    const [sales, expenses] = await Promise.all([applyOutletFilter(salesQ), applyOutletFilter(expensesQ)]);
+    const [sales, expenses] = await Promise.all([applyScope(salesQ), applyScope(expensesQ)]);
     const salesData = sales.data || [];
     const expensesData = expenses.data || [];
     setMonthSales(salesData.reduce((s, r) => s + Number(r.total_revenue), 0));
@@ -132,7 +140,7 @@ const Dashboard = () => {
     const results = await Promise.all(
       months.map(async (m) => {
         let q = supabase.from("sales").select("total_revenue").gte("date", m.start).lte("date", m.end);
-        const { data } = await applyOutletFilter(q);
+        const { data } = await applyScope(q);
         return { name: m.label, revenue: (data || []).reduce((s, r) => s + Number(r.total_revenue), 0) };
       }),
     );
@@ -152,7 +160,7 @@ const Dashboard = () => {
     const results = await Promise.all(
       months.map(async (m) => {
         let q = supabase.from("expenses").select("amount").gte("date", m.start).lte("date", m.end);
-        const { data } = await applyOutletFilter(q);
+        const { data } = await applyScope(q);
         return { name: m.label, expenses: (data || []).reduce((s, r) => s + Number(r.amount), 0) };
       }),
     );
@@ -162,9 +170,9 @@ const Dashboard = () => {
   const fetchDailyFunds = async () => {
     const beforeMonthStart = monthStart;
     const [preSales, preExpenses, preCapital] = await Promise.all([
-      supabase.from("sales").select("total_revenue").lt("date", beforeMonthStart),
-      supabase.from("expenses").select("amount").lt("date", beforeMonthStart),
-      supabase.from("capital_additions").select("amount").lt("date", beforeMonthStart),
+      applyScope(supabase.from("sales").select("total_revenue").lt("date", beforeMonthStart)),
+      applyScope(supabase.from("expenses").select("amount").lt("date", beforeMonthStart)),
+      applyOrgScope(supabase.from("capital_additions").select("amount").lt("date", beforeMonthStart)),
     ]);
     const startingBalance =
       (preSales.data || []).reduce((s, r) => s + Number(r.total_revenue), 0) -
@@ -172,9 +180,9 @@ const Dashboard = () => {
       (preCapital.data || []).reduce((s, r) => s + Number(r.amount), 0);
 
     const [mSales, mExpenses, mCapital] = await Promise.all([
-      supabase.from("sales").select("total_revenue, date").gte("date", monthStart).lte("date", monthEnd),
-      supabase.from("expenses").select("amount, date").gte("date", monthStart).lte("date", monthEnd),
-      supabase.from("capital_additions").select("amount, date").gte("date", monthStart).lte("date", monthEnd),
+      applyScope(supabase.from("sales").select("total_revenue, date").gte("date", monthStart).lte("date", monthEnd)),
+      applyScope(supabase.from("expenses").select("amount, date").gte("date", monthStart).lte("date", monthEnd)),
+      applyOrgScope(supabase.from("capital_additions").select("amount, date").gte("date", monthStart).lte("date", monthEnd)),
     ]);
 
     const dailyMap: Record<string, number> = {};
@@ -245,7 +253,7 @@ const Dashboard = () => {
           <div className="text-left">
             <p className="text-xs text-muted-foreground leading-none mb-0.5">In-Hand Funds</p>
             <p className={`text-sm font-semibold ${totalFunds >= 0 ? "text-success" : "text-destructive"}`}>
-              ₹{totalFunds.toLocaleString()}
+              {formatMoney(totalFunds, organization?.currency)}
             </p>
           </div>
           <Plus className="h-3 w-3 text-muted-foreground ml-1" />
@@ -291,7 +299,7 @@ const Dashboard = () => {
                   <kpi.icon className={`h-4 w-4 ${kpi.color} opacity-70`} />
                 </CardHeader>
                 <CardContent>
-                  <div className="text-2xl font-serif font-semibold">₹{kpi.value.toLocaleString()}</div>
+                  <div className="text-2xl font-serif font-semibold">{formatMoney(kpi.value, organization?.currency)}</div>
                   {"subtitle" in kpi && kpi.subtitle && (
                     <p className="text-xs text-muted-foreground mt-1">{kpi.subtitle}</p>
                   )}
@@ -367,7 +375,7 @@ const Dashboard = () => {
               <YAxis stroke="hsl(48 4% 50%)" fontSize={12} />
               <Tooltip
                 contentStyle={tooltipStyle}
-                formatter={(value: number) => [`₹${value.toLocaleString()}`, "Funds"]}
+                formatter={(value: number) => [formatMoney(value, organization?.currency), "Funds"]}
               />
               <Area
                 type="monotone"
@@ -389,7 +397,7 @@ const Dashboard = () => {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div>
-              <label className="text-sm font-medium text-foreground">Amount (₹)</label>
+              <label className="text-sm font-medium text-foreground">Amount ({currencySymbol(organization?.currency)})</label>
               <Input
                 type="number"
                 placeholder="Enter amount"
